@@ -1,6 +1,34 @@
 import { useState } from 'react';
 import Tesseract from 'tesseract.js';
-import { getDocument } from 'pdfjs-dist';
+import { getDocument, GlobalWorkerOptions, version } from 'pdfjs-dist';
+
+// Configure PDF.js worker
+if (typeof window !== 'undefined' && !GlobalWorkerOptions.workerSrc) {
+  // Use locally hosted worker in public folder, or fallback to unpkg CDN
+  GlobalWorkerOptions.workerSrc = `${process.env.PUBLIC_URL || ''}/pdf.worker.min.mjs` || `https://unpkg.com/pdfjs-dist@${version}/build/pdf.worker.min.mjs`;
+}
+
+const extractLinesFromPageData = (data) => {
+  if (Array.isArray(data?.lines) && data.lines.length > 0) {
+    return data.lines;
+  }
+
+  if (!Array.isArray(data?.blocks)) {
+    return [];
+  }
+
+  const extracted = [];
+  data.blocks.forEach((block) => {
+    (block?.paragraphs || []).forEach((paragraph) => {
+      (paragraph?.lines || []).forEach((line) => {
+        if (line?.text && line.text.trim().length > 0) {
+          extracted.push(line);
+        }
+      });
+    });
+  });
+  return extracted;
+};
 
 export const useOCR = (language = 'eng') => {
   const [loading, setLoading] = useState(false);
@@ -43,31 +71,44 @@ export const useOCR = (language = 'eng') => {
 
     setLoading(true);
     const source = isPdf ? await renderPdfToImage(file) : URL.createObjectURL(file);
+    let worker = null;
     try {
-      const { data } = await Tesseract.recognize(source, language, {
+      // Tesseract.js v7 omits blocks/lines unless blocks: true is explicitly requested.
+      worker = await Tesseract.createWorker(language, 1, {
         langPath: 'https://tessdata.projectnaptha.com/4.0.0',
       });
-      
-      const dimensions = await getImageDimensions(source);
-      
-      const text = data?.text?.trim() || '';
-      let lines = data?.lines || [];
+      const { data } = await worker.recognize(source, {}, { text: true, blocks: true });
 
-      // Fallback: If Tesseract didn't return lines array but found text, manually construct lines
+      const dimensions = await getImageDimensions(source);
+
+      const text = data?.text?.trim() || '';
+      let lines = extractLinesFromPageData(data);
+
+      // Fallback: if Tesseract returned text without block/line coordinates, mark bboxes synthetic
       if (lines.length === 0 && text.length > 0) {
         lines = text.split('\n').filter(t => t.trim().length > 0).map((t, idx) => ({
           text: t,
-          bbox: { x0: 20, y0: 40 + (idx * 30), x1: 200, y1: 40 + (idx * 30) } // Fake BBox
+          bbox: {
+            x0: Math.round(dimensions.width * 0.1),
+            y0: Math.round(dimensions.height * 0.1) + (idx * 32),
+            x1: Math.round(dimensions.width * 0.35),
+            y1: Math.round(dimensions.height * 0.1) + (idx * 32) + 20,
+          },
+          isSyntheticBbox: true,
         }));
       }
-      
+
       return {
         lines,
         text,
         width: dimensions.width,
-        height: dimensions.height
+        height: dimensions.height,
+        renderedImage: isPdf ? source : null
       };
     } finally {
+      if (worker) {
+        await worker.terminate().catch(() => {});
+      }
       if (!isPdf) {
         URL.revokeObjectURL(source);
       }

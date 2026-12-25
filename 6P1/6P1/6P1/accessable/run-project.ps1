@@ -1,7 +1,7 @@
 # PowerShell script to install dependencies and run both frontend and backend
 
 # Set the project root path
-$projectRoot = "c:\Users\R Rahul\Downloads\6P1\6P1\6P1\accessable"
+$projectRoot = $PSScriptRoot
 
 # Backend setup
 Write-Host "Installing backend dependencies..."
@@ -10,9 +10,10 @@ npm install
 
 Write-Host "Starting backend server..."
 Start-Job -ScriptBlock {
-    cd "c:\Users\R Rahul\Downloads\6P1\6P1\6P1\accessable\backend"
+    param($backendPath)
+    cd $backendPath
     npm start
-} | Out-Null
+} -ArgumentList "$projectRoot\backend" | Out-Null
 
 # Frontend setup
 Write-Host "Installing frontend dependencies..."

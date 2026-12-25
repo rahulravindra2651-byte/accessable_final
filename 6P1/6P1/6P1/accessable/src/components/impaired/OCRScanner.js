@@ -25,12 +25,13 @@ const OCRScanner = () => {
   const { scanImage, loading } = useOCR(getOCRLang(language));
 
   const handleOCR = async (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files && e.target.files[0];
     if (!file) return;
 
     if (!file.type || (!file.type.startsWith('image/') && file.type !== 'application/pdf')) {
       await speak('Please choose a valid image or PDF file to scan.');
       setErrorMsg('Please choose a valid image or PDF file.');
+      e.target.value = '';
       return;
     }
 
@@ -42,15 +43,17 @@ const OCRScanner = () => {
     }
 
     try {
-      const rawText = await scanImage(file);
+      const result = await scanImage(file);
+      const rawText = typeof result === 'string' ? result : (result?.text || '');
       if (!rawText || rawText.trim().length === 0) {
         setErrorMsg('No text could be extracted. Please ensure document lighting is clear.');
         await speak('No text found in document.');
         return;
       }
 
-      setScannedResult(rawText);
-      await speak('Scanning finished. Document content reads: ' + rawText);
+      const cleanText = rawText.trim();
+      setScannedResult(cleanText);
+      await speak('Scanning finished. Document content reads: ' + cleanText);
       if (navigator.vibrate) {
         navigator.vibrate(100);
       }
@@ -58,6 +61,8 @@ const OCRScanner = () => {
       console.error('OCR error:', err);
       setErrorMsg('Error scanning document. Please try again.');
       speak('Error scanning document.');
+    } finally {
+      e.target.value = '';
     }
   };
 

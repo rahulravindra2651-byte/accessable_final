@@ -1,3 +1,43 @@
+const isBlankPlaceholderWord = (text) => /^[_\-.[\]()]{2,}$/.test(String(text || '').trim());
+
+const resolveLabelBbox = (lineObj, idx) => {
+  if (typeof lineObj === 'string' || !lineObj?.bbox) {
+    return {
+      bbox: { x0: 20, y0: 40 + idx * 20, x1: 100, y1: 40 + idx * 20 },
+      baseline: null,
+      isSyntheticBbox: true,
+    };
+  }
+
+  let bbox = { ...lineObj.bbox };
+  if (Array.isArray(lineObj.words) && lineObj.words.length > 0) {
+    const labelWords = [];
+    for (const word of lineObj.words) {
+      const wordText = String(word?.text || '').trim();
+      if (!wordText) continue;
+      if (isBlankPlaceholderWord(wordText) && labelWords.length > 0) break;
+      labelWords.push(word);
+      if (/[:=—-]$/.test(wordText)) break;
+    }
+
+    const wordsWithBox = labelWords.filter((w) => w?.bbox);
+    if (wordsWithBox.length > 0) {
+      bbox = {
+        x0: Math.min(...wordsWithBox.map((w) => w.bbox.x0)),
+        y0: Math.min(...wordsWithBox.map((w) => w.bbox.y0)),
+        x1: Math.max(...wordsWithBox.map((w) => w.bbox.x1)),
+        y1: Math.max(...wordsWithBox.map((w) => w.bbox.y1)),
+      };
+    }
+  }
+
+  return {
+    bbox,
+    baseline: lineObj.baseline || null,
+    isSyntheticBbox: Boolean(lineObj.isSyntheticBbox),
+  };
+};
+
 export const extractFormFields = (ocrLines, language = 'eng') => {
   if (!ocrLines || !Array.isArray(ocrLines)) return [];
 
@@ -79,11 +119,7 @@ export const extractFormFields = (ocrLines, language = 'eng') => {
     if (!rawText) return;
     
     const rawLine = rawText.trim();
-    
-    // Extract bbox or generate a fake sequential one if missing
-    const bbox = (!isString && lineObj.bbox) 
-      ? lineObj.bbox 
-      : { x0: 20, y0: 40 + (idx * 20), x1: 100, y1: 40 + (idx * 20) };
+    const { bbox, baseline, isSyntheticBbox } = resolveLabelBbox(lineObj, idx);
     
     if (rawLine.length < 2 || rawLine.length > 100) return; // Too long for a field label
     if (/^\d+\.?\s*$/.test(rawLine)) return; // Just numbers
@@ -134,7 +170,7 @@ export const extractFormFields = (ocrLines, language = 'eng') => {
       ? candidate.split(' ').map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join(' ')
       : candidate;
 
-    found.push({ label: formatted, bbox });
+    found.push({ label: formatted, bbox, baseline, isSyntheticBbox });
   });
 
   console.log('Form processing result:', { extractedFields: found });

@@ -2,9 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useAssistant } from '../../hooks/useAssistant';
 import { useOCR } from '../../hooks/useOCR';
 import { extractFormFields } from '../../utils/formProcessor';
+import { exportFormDocument, readFileAsNormalizedImage } from '../../utils/formExporter';
 import { validateField } from '../../utils/validation';
-import { jsPDF } from 'jspdf';
-import { Document, Packer, Paragraph, TextRun, HeadingLevel, ImageRun } from 'docx';
 import { Camera, Mic, Loader2, CheckCircle, AlertTriangle, Globe, FileText, FileDown, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 
 const VoiceForm = () => {
@@ -19,6 +18,8 @@ const VoiceForm = () => {
   const [browserSupported, setBrowserSupported] = useState(true);
   const [uploadedImage, setUploadedImage] = useState(null);
   const [imageDimensions, setImageDimensions] = useState(null);
+  const [isExporting, setIsExporting] = useState(null);
+  const [exportMessage, setExportMessage] = useState('');
 
   const languages = [
     { code: 'en-US', name: 'English', ocr: 'eng' },
@@ -33,6 +34,11 @@ const VoiceForm = () => {
     return langObj ? langObj.ocr : 'eng';
   };
 
+  const getLanguageName = (lang) => {
+    const langObj = languages.find(l => l.code === lang);
+    return langObj ? langObj.name : 'English';
+  };
+
   const { scanImage } = useOCR(getOCRLang(language));
 
   useEffect(() => {
@@ -44,103 +50,29 @@ const VoiceForm = () => {
   }, []);
 
   const downloadForm = async (format = 'pdf') => {
-    const timestamp = new Date().toISOString().split('T')[0];
-    const filename = `form_export_${timestamp}`;
+    if (isExporting) return;
+    setIsExporting(format);
+    setError('');
+    setExportMessage('');
 
-    if (format === 'pdf') {
-      const doc = new jsPDF();
-      
-      // If we have the original form image, embed it as the full page background!
-      if (uploadedImage) {
-        doc.addImage(uploadedImage, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
-        // We NO LONGER add a white overlay. We want it to look like a naturally filled form.
-      }
-
-      doc.setFontSize(14);
-      doc.setTextColor(0, 0, 200); // Blue ink color for filled fields
-      
-      Object.entries(formData).forEach(([label, value]) => {
-        // Find the field to get its bounding box
-        const field = fields.find(f => f.label === label);
-        if (field && field.bbox && imageDimensions) {
-          // Map Tesseract pixels to jsPDF A4 dimensions (210x297 mm)
-          const scaleX = 210 / imageDimensions.width;
-          const scaleY = 297 / imageDimensions.height;
-          
-          // Place the text to the right of the label's bounding box
-          // bbox has x0, y0, x1, y1
-          const xPos = (field.bbox.x1 + 10) * scaleX; 
-          const yPos = (field.bbox.y1 - 2) * scaleY; // slightly adjust baseline
-          
-          doc.text(String(value), xPos, yPos);
-        } else {
-          // Fallback if no bbox is found for some reason
-          doc.text(`${label}: ${value}`, 20, 20);
-        }
+    try {
+      const exportedFilename = await exportFormDocument({
+        format,
+        fields,
+        formData,
+        uploadedImage,
+        imageDimensions,
+        languageName: getLanguageName(language),
       });
-      
-      doc.save(`${filename}.pdf`);
-      
-    } else if (format === 'docx') {
-      const children = [];
-
-      // If we have an uploaded image (letterhead/form), embed it at the top of the Word Doc
-      if (uploadedImage) {
-        const base64Data = uploadedImage.split(',')[1];
-        const binaryString = window.atob(base64Data);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-
-        children.push(
-          new Paragraph({
-            children: [
-              new ImageRun({
-                data: bytes,
-                transformation: {
-                  width: 500,
-                  height: 700,
-                },
-              }),
-            ],
-            spacing: { after: 400 }
-          })
-        );
-      }
-
-      children.push(
-        new Paragraph({
-          text: 'Filled Form Data',
-          heading: HeadingLevel.HEADING_1,
-          spacing: { after: 400 }
-        })
-      );
-
-      Object.entries(formData).forEach(([key, value]) => {
-        children.push(
-          new Paragraph({
-            children: [
-              new TextRun({ text: `${key}: `, bold: true }),
-              new TextRun({ text: String(value) })
-            ],
-            spacing: { after: 200 }
-          })
-        );
-      });
-
-      const doc = new Document({
-        sections: [{ children }]
-      });
-
-      const blob = await Packer.toBlob(doc);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${filename}.docx`;
-      link.click();
-      URL.revokeObjectURL(url);
+      setExportMessage(`Downloaded ${exportedFilename}`);
+      speak(format === 'pdf' ? 'PDF document downloaded.' : 'Word document downloaded.');
+    } catch (err) {
+      console.error(`Error exporting ${format}:`, err);
+      const message = `Failed to export ${format.toUpperCase()} document. Please try again.`;
+      setError(message);
+      speak(message);
+    } finally {
+      setIsExporting(null);
     }
   };
 
@@ -151,25 +83,31 @@ const VoiceForm = () => {
     if (!file.type || (!file.type.startsWith('image/') && file.type !== 'application/pdf')) {
       await speak('Please choose a valid image or PDF file to scan.');
       setError('Please select a valid image or PDF file.');
+      e.target.value = '';
       return;
     }
 
     setStatus('SCANNING');
     setError('');
     setFieldError('');
-    
-    // Save image data URL to embed in the final PDF/Docx as a letterhead
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      setUploadedImage(event.target.result);
-    };
-    reader.readAsDataURL(file);
+    setExportMessage('');
+    setUploadedImage(null);
+    setImageDimensions(null);
 
     await speak('Scanning form fields. Please wait.');
 
     try {
-      const { lines, width, height } = await scanImage(file);
+      const normalizedImagePromise = file.type.startsWith('image/')
+        ? readFileAsNormalizedImage(file)
+        : Promise.resolve(null);
+
+      const [{ lines, width, height, renderedImage }, normalizedImage] = await Promise.all([
+        scanImage(file),
+        normalizedImagePromise,
+      ]);
+
       setImageDimensions({ width, height });
+      setUploadedImage(renderedImage || normalizedImage || null);
 
       if (!lines || lines.length === 0) {
         await speak('No text detected in the form image. Please try a clearer picture.');
@@ -198,6 +136,8 @@ const VoiceForm = () => {
       await speak(errorMessage);
       setError(errorMessage);
       setStatus('IDLE');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -476,25 +416,41 @@ const VoiceForm = () => {
             ))}
           </div>
 
+          {exportMessage && (
+            <div className="p-4 bg-zinc-900 border-4 border-yellow-400 rounded-2xl text-center text-yellow-400 font-black text-lg uppercase tracking-wider">
+              ✓ {exportMessage}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-6">
             <button
               onClick={() => downloadForm('pdf')}
-              className="flex items-center justify-center gap-3 py-6 bg-black hover:bg-yellow-400 hover:text-black focus:outline-none focus:ring-8 focus:ring-white text-yellow-400 font-black rounded-3xl border-4 border-yellow-400 transition-all text-xl uppercase"
+              disabled={Boolean(isExporting)}
+              className="flex items-center justify-center gap-3 py-6 bg-black hover:bg-yellow-400 hover:text-black disabled:opacity-50 focus:outline-none focus:ring-8 focus:ring-white text-yellow-400 font-black rounded-3xl border-4 border-yellow-400 transition-all text-xl uppercase"
             >
               <FileText size={32} />
-              <span>EXPORT PDF</span>
+              <span>{isExporting === 'pdf' ? 'EXPORTING PDF...' : 'EXPORT PDF'}</span>
             </button>
             <button
               onClick={() => downloadForm('docx')}
-              className="flex items-center justify-center gap-3 py-6 bg-black hover:bg-yellow-400 hover:text-black focus:outline-none focus:ring-8 focus:ring-white text-yellow-400 font-black rounded-3xl border-4 border-yellow-400 transition-all text-xl uppercase"
+              disabled={Boolean(isExporting)}
+              className="flex items-center justify-center gap-3 py-6 bg-black hover:bg-yellow-400 hover:text-black disabled:opacity-50 focus:outline-none focus:ring-8 focus:ring-white text-yellow-400 font-black rounded-3xl border-4 border-yellow-400 transition-all text-xl uppercase"
             >
               <FileDown size={32} />
-              <span>EXPORT WORD</span>
+              <span>{isExporting === 'docx' ? 'EXPORTING WORD...' : 'EXPORT WORD'}</span>
             </button>
           </div>
 
           <button
-            onClick={() => { setStatus('IDLE'); setFormData({}); setFields([]); }}
+            onClick={() => {
+              setStatus('IDLE');
+              setFormData({});
+              setFields([]);
+              setUploadedImage(null);
+              setImageDimensions(null);
+              setExportMessage('');
+              setError('');
+            }}
             className="w-full py-6 bg-yellow-400 hover:bg-yellow-300 focus:outline-none focus:ring-8 focus:ring-white text-black font-black text-2xl uppercase rounded-3xl border-4 border-white flex items-center justify-center gap-4 tracking-widest"
           >
             <RotateCcw size={28} />
